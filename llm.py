@@ -124,7 +124,7 @@ def call_llm(prompt: str, max_tokens=1000):
 # -----------------------------
 # PROJECT CONTEXT EXTRACTOR
 # -----------------------------
-def extract_project_context(resume_text: str, search_term: str, window=1500) -> str:
+def extract_project_context(resume_text: str, search_term: str, window=3000) -> str:
     if not search_term:
         return resume_text[:window]
 
@@ -185,17 +185,18 @@ Resume:
 
 def projects_prompt(text):
     return f"""
-Extract ALL projects from this resume, including roles/positions at companies and standalone projects.
+Extract EVERY project from this resume. Do not skip any.
 
 Output:
 {{ "projects": [ {{ "company": "", "title": "" }} ] }}
 
 Rules:
-- If the work was done at a company/employer, set "company" to that company or client name (e.g. "Infosys", "TCS")
-- "title" is the project or role name within that company
+- "company" is the employer or organisation where the work was done
+- "title" is the specific project or engagement name within that company
+- If a person worked on multiple distinct projects at the same company, list each as a SEPARATE entry with the same "company" value
+- Only group work together if it is clearly one single project with no distinct sub-projects
 - If there is no associated company, leave "company" as empty string
-- IMPORTANT: Group all work at the same company into ONE entry — do not create a separate entry per task or responsibility
-- A person who worked at 3 companies should produce at most 3-6 entries total, not 15+
+- Be exhaustive — a resume with 10 projects must produce 10 entries
 
 Resume:
 {text}
@@ -203,14 +204,8 @@ Resume:
 
 
 def project_detail_prompt(project_title: str, company_name: str, text: str):
-    if company_name:
-        title_instruction = f'Use "{company_name}" as the project_title.'
-    else:
-        title_instruction = 'Generate a concise, descriptive project_title from the work described.'
-
     return f"""
 Extract FULL details for this project.
-{title_instruction}
 It is critical to extract and populate the project_description field with a clear summary of what the project does/did.
 Output duration only if you have both start and end dates.
 
@@ -220,7 +215,7 @@ Company: {company_name or "N/A"}
 Output:
 {{
   "project_title": "",
-  "client_domain": "",
+  "project_client": "",
   "project_description": "",
   "designation": "",
   "duration": {{ "start": "", "end": "" }},
@@ -229,10 +224,13 @@ Output:
 }}
 
 Rules:
+- project_title: use the actual project name if mentioned in the resume; otherwise generate a concise descriptive name based on the work done (e.g. "E-Commerce Platform Migration", "Claims Processing Automation") — never use the company name as the project title
+- project_client: the end-client or customer the project was built for — may differ from the employer; if no distinct client is mentioned, use the employer/company name as the client so this field is never empty
 - project_description must always be filled — describe the purpose and scope of the project
+- "designation" is the person's role/title on this project (displayed as "Role" in the resume)
 - environment and roles_and_responsibilities must always be lists, never null
-- Max 4-5 responsibilities
-- Keep concise
+- Extract ALL responsibilities mentioned — do not truncate or summarise away detail for strong/complex projects
+- Keep each responsibility concise but complete
 
 Resume:
 {text}
@@ -294,7 +292,7 @@ def extract_structured_data(resume_text: str) -> dict:
     # -----------------------------
     # PROJECT TITLES
     # -----------------------------
-    projects_data = call_llm(projects_prompt(resume_text), max_tokens=800)
+    projects_data = call_llm(projects_prompt(resume_text), max_tokens=2000)
     project_list = projects_data.get("projects", [])
 
     projects = []
@@ -316,12 +314,16 @@ def extract_structured_data(resume_text: str) -> dict:
 
             proj = call_llm(
                 project_detail_prompt(title, company, context),
-                max_tokens=600
+                max_tokens=1000
             )
 
             # Fallback: ensure project_title is always set
             if not proj.get("project_title"):
                 proj["project_title"] = company or title
+
+            # Fallback: ensure project_client is never missing — use company name if LLM left it blank
+            if not proj.get("project_client"):
+                proj["project_client"] = company or ""
 
             # Fallback: ensure project_description is never empty
             if not proj.get("project_description"):
